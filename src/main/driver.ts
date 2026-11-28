@@ -14,7 +14,7 @@ import {
 	SessionManager,
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import type { AuthPrompt, Model } from "@earendil-works/pi-ai";
+import type { AssistantMessage, AuthPrompt, Model } from "@earendil-works/pi-ai";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/compat";
 import { convertPdfAttachments } from "./provider-compat.js";
 import { measuredStream } from "./request-stream.js";
@@ -677,16 +677,19 @@ export class Driver {
 
 	// ------------------------------------------------------------ conversion
 
-	private toUIMessages(messages: any[]): UIMessage[] {
+	private liveAssistant(): AssistantMessage | undefined {
+		const message = this.session?.agent.state.streamingMessage;
+		return message?.role === "assistant" ? message : undefined;
+	}
+
+	private toUIMessages(messages: readonly AgentMessage[], live?: AssistantMessage): UIMessage[] {
 		const out: UIMessage[] = [];
-		for (const m of messages) {
+		for (const m of live ? [...messages, live] : messages) {
 			if (!m || typeof m !== "object") continue;
 			if (m.role === "user") {
 				out.push({ role: "user", content: m.content, timestamp: m.timestamp ?? 0 });
 			} else if (m.role === "assistant") {
-				const content = (m.content ?? []).filter(
-					(c: any) => c.type === "text" || c.type === "thinking" || c.type === "toolCall",
-				);
+				const content = (m.content ?? []).filter((c) => c.type === "text" || c.type === "thinking" || c.type === "toolCall");
 				out.push({
 					role: "assistant",
 					content,
@@ -709,7 +712,7 @@ export class Driver {
 					role: "toolResult",
 					toolCallId: m.toolCallId,
 					toolName: m.toolName,
-					content: (m.content ?? []).filter((c: any) => c.type === "text" || c.type === "image"),
+					content: (m.content ?? []).filter((c) => c.type === "text" || c.type === "image"),
 					isError: !!m.isError,
 					timestamp: m.timestamp ?? 0,
 				});
@@ -820,7 +823,7 @@ export class Driver {
 
 	getMessages(): UIMessage[] {
 		if (!this.session) return [];
-		return this.toUIMessages(this.session.messages);
+		return this.toUIMessages(this.session.messages, this.liveAssistant());
 	}
 
 	// ------------------------------------------------------ session lifecycle
@@ -932,24 +935,29 @@ export class Driver {
 	private emitMessages(): void {
 		if (!this.session) return;
 		const messages = this.session.messages;
-		if (messages.length < this.sentRawCount) {
-			const ui = this.toUIMessages(messages);
+		const live = this.liveAssistant();
+		// The live assistant occupies the same transcript slot as its finalized message.
+		const rawCount = messages.length + (live ? 1 : 0);
+		if (rawCount < this.sentRawCount) {
+			const ui = this.toUIMessages(messages, live);
 			this.resetMessageCursor(ui.length);
 			this.onMessages?.(ui, this.session.sessionId);
 			return;
 		}
 		const from = Math.max(0, this.sentUiCount - this.sentTailUiCount);
-		const tail = this.toUIMessages(messages.slice(Math.max(0, this.sentRawCount - 1)));
+		const tail = this.toUIMessages(messages.slice(Math.max(0, this.sentRawCount - 1)), live);
 		this.sentUiCount = from + tail.length;
-		this.sentRawCount = messages.length;
-		this.sentTailUiCount = this.toUIMessages(messages.slice(-1)).length;
+		this.sentRawCount = rawCount;
+		this.sentTailUiCount = this.toUIMessages(live ? [live] : messages.slice(-1)).length;
 		this.onMessagesPatch?.(from, tail, this.session.sessionId);
 	}
 
 	private resetMessageCursor(uiCount: number): void {
+		const messages = this.session?.messages ?? [];
+		const live = this.liveAssistant();
 		this.sentUiCount = uiCount;
-		this.sentRawCount = this.session?.messages.length ?? 0;
-		this.sentTailUiCount = this.toUIMessages(this.session?.messages.slice(-1) ?? []).length;
+		this.sentRawCount = messages.length + (live ? 1 : 0);
+		this.sentTailUiCount = this.toUIMessages(live ? [live] : messages.slice(-1)).length;
 	}
 
 	private emitState(): void {

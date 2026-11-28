@@ -107,6 +107,23 @@ const broken = measuredStream({
 const failed = await Promise.race([broken.result(), new Promise((_, reject) => setTimeout(() => reject(new Error("Stream did not settle")), 1000))]);
 assert.equal(failed.stopReason, "error");
 assert.equal(failed.errorMessage, "fixture iterator failure");
+// The terminal failure keeps the visible prefix even when the transport returns no content.
+const prefix = { type: "text", text: "Already received" };
+for (const terminal of ["throw", "error"]) {
+	const interrupted = measuredStream({
+		async *[Symbol.asyncIterator]() {
+			const partial = { ...message, content: [prefix, { type: "toolCall", name: "unfinished", arguments: {} }] };
+			yield { type: "text_delta", delta: prefix.text, partial };
+			if (terminal === "throw") throw new Error("connection lost");
+			partial.content.length = 0;
+			yield { type: "error", reason: "error", error: { ...partial, stopReason: "error", errorMessage: "connection lost" } };
+		},
+	}, { provider: "test", id: "test" }, {}, join(temp, "timings.jsonl"));
+	const result = await interrupted.result();
+	assert.equal(result.stopReason, "error");
+	assert.equal(result.errorMessage, "connection lost");
+	assert.deepEqual(result.content, [prefix]);
+}
 // A silent server is retryable; a human pressing Stop remains aborted.
 const keepAlive = setInterval(() => {}, 1000);
 try {
@@ -173,7 +190,7 @@ driver.sessionOperations = new WeakMap();
 driver.sessionShutdownErrors = new WeakMap();
 driver.releasingSessions = new WeakMap();
 driver.sentUiCount = 0; driver.sentRawCount = 0; driver.sentTailUiCount = 0;
-driver.session = { messages: [] };
+driver.session = { messages: [], agent: { state: {} } };
 let ui = [];
 driver.onMessages = (messages) => { ui = messages; };
 driver.onMessagesPatch = (from, messages) => { ui = ui.slice(0, from).concat(messages); };
@@ -188,6 +205,22 @@ assert.deepEqual(ui, driver.toUIMessages(driver.session.messages));
 driver.session.messages = driver.session.messages.slice(0, 2);
 driver.emitMessages();
 assert.deepEqual(ui, driver.toUIMessages(driver.session.messages));
+
+const live = { role: "assistant", content: [{ type: "text", text: "Partial reply" }], timestamp: 1 };
+driver.session.agent.state.streamingMessage = live;
+driver.emitMessages();
+assert.equal(ui.length, 2);
+assert.equal(ui.at(-1).content[0].text, "Partial reply");
+assert.deepEqual(driver.getMessages(), ui);
+assert.equal(driver.session.messages.length, 2);
+driver.resetMessageCursor(ui.length);
+driver.session.agent.state.streamingMessage = undefined;
+driver.session.messages.push({ ...live, stopReason: "error", errorMessage: "connection lost" });
+driver.emitMessages();
+assert.equal(ui.length, 2);
+assert.equal(ui.at(-1).content[0].text, "Partial reply");
+assert.equal(ui.at(-1).stopReason, "error");
+assert.equal(ui.at(-1).errorMessage, "connection lost");
 
 let listener;
 let finished = 0;
