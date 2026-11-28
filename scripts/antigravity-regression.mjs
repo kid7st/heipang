@@ -189,9 +189,15 @@ const sessionRelay = sessionMock.get("https://relay.example.test");
 sessionRelay.intercept({ path: "/v1internal:writeTrajectoryAcls", method: "POST" }).reply(200, {}).persist();
 sessionRelay.intercept({ path: streamPath, method: "POST", body: (body) => JSON.parse(body).requestType === "checkpoint" }).reply(200, "").persist();
 const sessionRequests = [];
+let interruptNextResponse = false;
 sessionRelay.intercept({ path: streamPath, method: "POST", body: (body) => JSON.parse(body).requestType !== "checkpoint" }).reply(200, (request) => {
 	sessionRequests.push(JSON.parse(request.body).request);
-	return `data: ${JSON.stringify({ response: { candidates: [{ content: { parts: [{ text: "Session response" }] }, finishReason: "STOP" }] } })}\n\n`;
+	const candidate = {
+		content: { parts: [{ text: interruptNextResponse ? "Partial Antigravity reply" : "Session response" }] },
+		finishReason: interruptNextResponse ? undefined : "STOP",
+	};
+	interruptNextResponse = false;
+	return `data: ${JSON.stringify({ response: { candidates: [candidate] } })}\n\n`;
 }, { headers: { "content-type": "text/event-stream" } }).persist();
 const sessionSettings = SettingsManager.inMemory({ retry: { enabled: false }, cacheWarming: "off" });
 const sessionLoader = new DefaultResourceLoader({
@@ -236,6 +242,25 @@ try {
 	assert.deepEqual(imageContents.map(turn => turn.role), ["user", "model", "model", "user"]);
 	assert.deepEqual(imageContents[2].parts, [{ functionResponse: { id: "call-shot", name: "screenshot", response: { output: "captured" } } }]);
 	assert.deepEqual(imageContents[3].parts, [{ inlineData: { mimeType: "image/png", data: "iVBORw0KGgo=" } }]);
+	driver.session = session;
+	let liveText;
+	const unsubscribe = session.subscribe((event) => {
+		if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
+			liveText = driver.getMessages().at(-1)?.content[0]?.text;
+		}
+	});
+	try {
+		interruptNextResponse = true;
+		await session.prompt("Return a partial reply.");
+		assert.equal(liveText, "Partial Antigravity reply");
+		const interrupted = driver.getMessages().at(-1);
+		assert.equal(interrupted.stopReason, "error");
+		assert.match(interrupted.errorMessage, /ended without a finish reason/);
+		assert.equal(interrupted.content[0].text, liveText);
+	} finally {
+		unsubscribe();
+		driver.session = undefined;
+	}
 	driver.sessionTasks = new WeakMap();
 	driver.releasingSessions = new WeakMap();
 	await writeFile(join(root, "settings.json"), JSON.stringify({ cacheWarming: "off", retry: { enabled: false } }));

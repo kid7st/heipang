@@ -76,9 +76,11 @@ function progressLines(content: any[]): string[] {
 		.slice(-3);
 }
 
-function humanErrorMessage(error: string): string {
-	if (/terminated|fetch failed|network|connection|timeout|timed out|socket hang up/i.test(error)) {
-		return "Network or model service interrupted. This response did not finish. You can send again; temporary interruptions may retry automatically.";
+function humanErrorMessage(error: string, hasText: boolean): string {
+	if (/terminated|fetch failed|network|connection|timeout|timed out|socket hang up|unexpected eof|stream (?:stalled|ended|was interrupted)/i.test(error)) {
+		return hasText
+			? "Response interrupted. The text above is incomplete. You can send again."
+			: "Network or model service interrupted. No response text was received. You can send again.";
 	}
 	if (/overloaded|service unavailable|too many requests|rate.?limit|429|503|504/i.test(error)) {
 		return "Model service is busy. This response did not finish. Try again later.";
@@ -140,7 +142,7 @@ export const MessageItem = memo(function MessageItem({ msg, active }: { msg: UIM
 						)}
 					</div>
 				)}
-				{msg.errorMessage && <div className="msg-error">{humanErrorMessage(msg.errorMessage)}</div>}
+				{msg.errorMessage && <div className="msg-error">{humanErrorMessage(msg.errorMessage, !!text.trim())}</div>}
 			</div>
 		);
 	}
