@@ -270,6 +270,53 @@ try {
 	await assert.rejects(readAntigravitySystemPrompt(overridePath), /system prompt override is empty/);
 	const override = `  A fixed system prompt about pi.\n${docsLine}\n`;
 	await writeFile(overridePath, override);
+	// Hold project discovery open longer than the background deadline. Both a
+	// new session and one with saved history must be usable before it settles.
+	configureRelay({ url: "https://slow.example.test", key: "slow-key" });
+	const slow = sessionMock.get("https://slow.example.test");
+	slow.intercept({ path: "/v1internal:loadCodeAssist", method: "POST" })
+		.reply(200, { cloudaicompanionProject: "slow-project" }).delay(5000).times(2);
+	const refreshes = [];
+	const createRuntime = driver.createModelRuntime.bind(driver);
+	driver.createModelRuntime = async () => {
+		const current = await createRuntime();
+		const refresh = current.refresh.bind(current);
+		current.refresh = (options) => {
+			const pending = refresh(options);
+			if (options?.allowNetwork !== false && options?.providers?.includes("antigravity")) {
+				refreshes.push({ signal: options.signal, pending });
+			}
+			return pending;
+		};
+		return current;
+	};
+	const history = join(root, "history.jsonl");
+	const timestamp = new Date().toISOString();
+	await writeFile(history, [
+		{ type: "session", version: 3, id: "history", cwd: root, timestamp },
+		{ type: "message", id: "first", parentId: null, timestamp, message: { role: "user", content: "Saved text", timestamp: Date.now() } },
+	].map(JSON.stringify).join("\n") + "\n");
+	const opened = [];
+	try {
+		for (const manager of [SessionManager.inMemory(root), SessionManager.open(history)]) {
+			const started = performance.now();
+			const { session: current } = await driver.createSession(root, new AbortController(), manager);
+			opened.push(current);
+			assert.equal(refreshes.length, opened.length);
+			assert.equal(refreshes.at(-1).signal?.aborted, false, "Session startup waited for relay discovery");
+			assert.ok(current.modelRuntime.getModels("antigravity").length);
+			console.log(`Session ${opened.length} ready in ${Math.round(performance.now() - started)} ms with a 5s relay delay`);
+		}
+		assert.equal(opened[1].messages.find((message) => message.role === "user")?.content, "Saved text");
+		await driver.releaseSession(opened.shift());
+		assert.equal(refreshes[0].signal.aborted, true);
+		assert.equal((await refreshes[1].pending).aborted, true);
+		assert.equal(refreshes[1].signal.reason.name, "TimeoutError");
+	} finally {
+		await Promise.all(opened.map((current) => driver.releaseSession(current)));
+		delete driver.createModelRuntime;
+		configureRelay({ url: "https://relay.example.test", key: "secret-key" });
+	}
 	const liveA = (await driver.createSession(root, new AbortController(), SessionManager.inMemory(root))).session;
 	const liveB = (await driver.createSession(root, new AbortController(), SessionManager.inMemory(root))).session;
 	try {

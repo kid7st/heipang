@@ -1587,6 +1587,16 @@ export class Driver {
 			this.sessionControllers.set(session, controller);
 			controller.signal.throwIfAborted();
 			this.installSessionGuards(session);
+			// The shared extension starts discovery in the background. Bound the whole
+			// lookup (including relay auth), not chat requests or explicit refreshes.
+			const refresh = modelRuntime.refresh.bind(modelRuntime);
+			modelRuntime.refresh = (options) => {
+				if (options?.providers?.length !== 1 || options.providers[0] !== "antigravity" ||
+					options.force || options.allowNetwork === false) return refresh(options);
+				const signals = [controller.signal, this.shutdownController.signal, AbortSignal.timeout(3_000)];
+				if (options.signal) signals.push(options.signal);
+				return refresh({ ...options, signal: AbortSignal.any(signals) });
+			};
 			await session.bindExtensions({
 				mode: "rpc",
 				uiContext: this.oauthBridge ? createExtensionUI(this.oauthBridge,
